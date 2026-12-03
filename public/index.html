@@ -501,13 +501,14 @@ tbody tr.edit-row.row-new{background:var(--accent-soft);}
   <section class="tabpanel" id="tabpanel-tracking" data-tabpanel="tracking" hidden>
     <div class="card">
       <h2>Live Tracking Status</h2>
-      <div class="sub">Courier delivery status for each AWB, checked automatically roughly every 30 minutes until a shipment is delivered &mdash; once delivered, it's never checked again. Couriers tracked: Anjani, Shree Tirupati and Delhivery &mdash; pick the courier agency first, and every AWB in the file is checked on that courier's website (or choose "Mixed file" for a sheet with its own Courier column). A PDF (e.g. a courier booking register) works too: the tracking ID and receiver's name are read from it and shown for a quick check before import. Import an Excel file with a Tracking ID / AWB / Docket No. column (required) plus Name, State/Location, Phone and Courier where present &mdash; any other columns (shipping address, pincode, dimensions, weight, charge, etc.) are ignored. A row whose name matches someone already tracked under a different AWB is held for your confirmation before it's added.</div>
+      <div class="sub">Courier delivery status for each AWB, checked automatically roughly every 30 minutes until a shipment is delivered &mdash; once delivered, it's never checked again. Couriers tracked: Anjani, Shree Tirupati, Delhivery and Trivara Logistics &mdash; pick the courier agency first, and every AWB in the file is checked on that courier's website (or choose "Mixed file" for a sheet with its own Courier column). A PDF (e.g. a courier booking register) works too: the tracking ID and receiver's name are read from it and shown for a quick check before import. Import an Excel file with a Tracking ID / AWB / Docket No. column (required) plus Name, State/Location, Phone and Courier where present &mdash; any other columns (shipping address, pincode, dimensions, weight, charge, etc.) are ignored. A row whose name matches someone already tracked under a different AWB is held for your confirmation before it's added.</div>
       <div class="row">
         <select id="trackingCourierSelect" title="Every AWB in the file is tracked on this courier's website">
           <option value="">Select courier agency&hellip;</option>
           <option value="shreeanjani">Anjani Courier Service</option>
           <option value="tirupati">Shree Tirupati Courier Service</option>
           <option value="delhivery">Delhivery Courier Service</option>
+          <option value="trivara">Trivara Logistics</option>
           <option value="auto">Mixed file - use its Courier column / detect</option>
         </select>
         <input type="file" id="trackingFileInput" accept=".xlsx,.xls,.pdf" hidden>
@@ -526,6 +527,7 @@ tbody tr.edit-row.row-new{background:var(--accent-soft);}
           <option value="shreeanjani">Shree Anjani</option>
           <option value="tirupati">Shree Tirupati</option>
           <option value="delhivery">Delhivery</option>
+          <option value="trivara">Trivara Logistics</option>
           <option value="unknown">Courier not identified</option>
         </select>
         <select id="trackingStatusFilter">
@@ -2080,7 +2082,7 @@ function renderDispatchTab(){
 // checked before that wording existed has a lastCheckedAt but a blank
 // status and no error, which means the same thing. "pending" is strictly
 // never checked at all.
-var COURIER_LABELS = { shreeanjani: "Shree Anjani", tirupati: "Shree Tirupati", delhivery: "Delhivery" };
+var COURIER_LABELS = { shreeanjani: "Shree Anjani", tirupati: "Shree Tirupati", delhivery: "Delhivery", trivara: "Trivara Logistics" };
 function courierLabel(key){ return COURIER_LABELS[key] || "Courier unknown"; }
 function trackingStatusGroup(r){
   if(r.delivered){ return "delivered"; }
@@ -2174,7 +2176,7 @@ function trackingCourierMatches(r){
 function renderCourierSummary(){
   var host = trackingCourierSummary;
   if(!host){ return; }
-  var order = ["shreeanjani", "tirupati", "delhivery", "unknown"];
+  var order = ["shreeanjani", "tirupati", "delhivery", "trivara", "unknown"];
   var by = {};
   order.forEach(function(k){ by[k] = { total: 0, delivered: 0, transit: 0, notfound: 0, other: 0 }; });
   state.tracking.forEach(function(r){ var b = by[trackingCourierKey(r)]; b.total++; b[trackingCategory(r)]++; });
@@ -2505,6 +2507,7 @@ $("trackingFileInput").addEventListener("change", function(e){
         if(t.indexOf("tirupati") !== -1){ return "tirupati"; }
         if(t.indexOf("anjani") !== -1){ return "shreeanjani"; }
         if(t.indexOf("delhivery") !== -1){ return "delhivery"; }
+        if(t.indexOf("trivara") !== -1 || t.indexOf("trivera") !== -1){ return "trivara"; }
         return "";
       }
       var chosenCourier = $("trackingCourierSelect").value;

@@ -8,7 +8,7 @@ table as the server (see db.ps1 / .env). Needs PowerShell 7+:
 For every AWB in the tracking table that isn't yet marked delivered, and hasn't
 been checked in the last 30 minutes (or has never been checked), it looks the
 AWB up with its courier - Shree Anjani or Delhivery (their public JSON APIs)
-or Shree Tirupati (their website's own AWB lookup) - and records the latest
+or Shree Tirupati / Trivara Logistics (their website's own AWB lookup) - and records the latest
 status. The courier normally comes from the dropdown chosen at import. An AWB
 whose courier isn't known is tried against each supported courier; the one
 with a real booking is saved as its courier. Once an AWB's status name
@@ -300,10 +300,64 @@ function Get-DelhiveryStatus($awb) {
   }
 }
 
+# Trivara Logistics: the public JSON endpoint behind trivaralogistics.com/
+# shipment-tracking (POST /api/track {awb}, no login). Unknown AWB ->
+# {"status":"ERROR","message":"Order not found"}. A found one carries
+# data.order { awb, orderId, status (DELIVERED / OUT_FOR_DELIVERY / RTO ...),
+# city, state, timeline[ { status, label, ts, location | city, state } ] }.
+function Get-TrivaraStatus($awb) {
+  try {
+    $resp = Invoke-RestMethod -Uri "https://www.trivaralogistics.com/api/track" -Method Post -TimeoutSec 20 -UserAgent $TirupatiUA `
+      -ContentType "application/json" -Body (@{ awb = $awb } | ConvertTo-Json -Compress)
+    if ($resp.status -eq "ERROR") {
+      if ("$($resp.message)" -match '(?i)not found|invalid') { return @{ ok = $false; notFound = $true; error = "No booking at Trivara Logistics." } }
+      return @{ ok = $false; error = "Trivara Logistics: $($resp.message)" }
+    }
+    $o = $resp.data.order
+    if (-not $o -or -not $o.status) { return @{ ok = $false; notFound = $true; error = "No booking at Trivara Logistics." } }
+    $events = @($o.timeline | Where-Object { $_ })
+    $last = $null
+    foreach ($e in $events) {
+      $t = [DateTime]::MinValue
+      if (-not [DateTime]::TryParse("$($e.ts)", [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AdjustToUniversal, [ref]$t)) { continue }
+      if (-not $last -or $t -gt $last.when) { $last = @{ when = $t; ev = $e } }
+    }
+    $status = ("$($o.status)" -replace '[_\s]+', ' ').Trim().ToUpperInvariant()
+    # Shown like the other couriers ("DELIVERED ON 7/10/2026") so the delivered
+    # rule and the stuck-shipment date priority work unchanged.
+    if ($last) {
+      $local = $last.when.ToLocalTime()
+      $status = "$status ON $($local.Day)/$($local.Month)/$($local.Year)"
+    }
+    $loc = ""
+    if ($last) {
+      $ev = $last.ev
+      $loc = if ($ev.location) { "$($ev.location)" } else { (@($ev.city, $ev.state) | Where-Object { $_ }) -join ", " }
+    }
+    $dest = (@($o.city, $o.state) | Where-Object { $_ }) -join ", "
+    return @{
+      ok = $true
+      courier = "trivara"
+      statusName = $status
+      reasonName = $(if ($last -and $last.ev.label) { "$($last.ev.label)" } else { "" })
+      fromCenter = ""
+      toCenter = $dest
+      lastCenterName = $(if ($loc) { $loc } else { $dest })
+      lastCenterContact = ""
+      lastCenterMobile = ""
+    }
+  } catch {
+    $m = "$($_.ErrorDetails.Message)"
+    if ($m -match '(?i)order not found') { return @{ ok = $false; notFound = $true; error = "No booking at Trivara Logistics." } }
+    return @{ ok = $false; error = "Trivara Logistics: $($_.Exception.Message)" }
+  }
+}
+
 $CourierLookups = [ordered]@{
   shreeanjani = { param($a) Get-ShreeAnjaniStatus $a }
   tirupati    = { param($a) Get-TirupatiStatus $a }
   delhivery   = { param($a) Get-DelhiveryStatus $a }
+  trivara     = { param($a) Get-TrivaraStatus $a }
 }
 
 # Uses the AWB's own courier when the upload said which one it is (or an
@@ -319,7 +373,7 @@ $CourierLookups = [ordered]@{
 # "check failed" at once (and retried on the 10-minute failed-check rhythm)
 # while everything else keeps moving.
 $script:CourierDownUntil = @{}
-$CourierNames = @{ shreeanjani = "Shree Anjani"; tirupati = "Shree Tirupati"; delhivery = "Delhivery" }
+$CourierNames = @{ shreeanjani = "Shree Anjani"; tirupati = "Shree Tirupati"; delhivery = "Delhivery"; trivara = "Trivara Logistics" }
 $CourierPauseSeconds = 120
 function Test-CourierPaused($c) {
   return [bool]($c -and $script:CourierDownUntil[$c] -and (Get-Date) -lt $script:CourierDownUntil[$c])
@@ -336,9 +390,9 @@ function Invoke-CourierLookup($c, $awb) {
 function Get-AwbStatus($awb, $courier) {
   # Most likely courier first, by AWB length: Tirupati dockets are 12 digits,
   # Delhivery AWBs 13-14, Shree Anjani's usually 10.
-  $order = if ($awb -match '^\d{12}$') { @("tirupati", "shreeanjani", "delhivery") }
-           elseif ($awb -match '^\d{13,14}$') { @("delhivery", "shreeanjani", "tirupati") }
-           else { @("shreeanjani", "delhivery", "tirupati") }
+  $order = if ($awb -match '^\d{12}$') { @("tirupati", "shreeanjani", "delhivery", "trivara") }
+           elseif ($awb -match '^\d{13,14}$') { @("delhivery", "shreeanjani", "tirupati", "trivara") }
+           else { @("shreeanjani", "delhivery", "tirupati", "trivara") }
   # The AWB's own courier (chosen at import) is always tried first. Only if
   # that courier positively says it has no such booking are the others tried
   # - an AWB uploaded under the wrong courier is then found and corrected
@@ -353,7 +407,7 @@ function Get-AwbStatus($awb, $courier) {
     $r = Invoke-CourierLookup $c $awb
     if ($r.ok -or -not $r.notFound) { return $r }
   }
-  return @{ ok = $false; notFound = $true; error = "Not found at any supported courier (Anjani, Shree Tirupati, Delhivery) - wrong AWB, or a courier the dashboard doesn't track yet." }
+  return @{ ok = $false; notFound = $true; error = "Not found at any supported courier (Anjani, Shree Tirupati, Delhivery, Trivara) - wrong AWB, or a courier the dashboard doesn't track yet." }
 }
 
 Write-Host "Tracking poller started. Watching the tracking table in $dbLocation every $LoopSleepSeconds seconds, refreshing each AWB roughly every $CheckIntervalHours hours until delivered."
